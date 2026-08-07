@@ -79,6 +79,27 @@ AMOUNT_RE = re.compile(r"(?:USD|EUR|GBP|R\$|\$|€|£)\s?([\d.,]+\d)")
 DOCNUM_RE = re.compile(r"(?:invoice|contract|receipt|document)\s*(?:no\.?|number|#)?[:\s]*([A-Z]{0,4}-?\d[\w-]*)", re.I)
 
 
+# Who issued the document and who receives it. Two shapes cover most business
+# paperwork: the "Bill to:" style (issuer is the letterhead, recipient labelled)
+# and the "Between: X And: Y" style used by contracts.
+RECIPIENT_RE = re.compile(
+    r"^\s*(?:bill(?:ed)? to|invoice to|sold to|client|customer|and)\s*[:\-]\s*(.+)$",
+    re.I | re.M,
+)
+ISSUER_RE = re.compile(
+    r"^\s*(?:from|issued by|provider|vendor|supplier|between)\s*[:\-]\s*(.+)$",
+    re.I | re.M,
+)
+
+
+def _clean_party(raw: str | None) -> str | None:
+    """Corta parentetico descritivo e pontuacao de borda. Sem inventar nada."""
+    if not raw:
+        return None
+    value = re.sub(r"\s*\([^)]*\)\s*$", "", raw.strip()).strip(" .,;:")
+    return value or None
+
+
 def extract_with_regex(text: str) -> DocumentData:
     """Offline fallback — pattern-based extraction (less accurate than AI mode)."""
     lower = text.lower()
@@ -101,11 +122,23 @@ def extract_with_regex(text: str) -> DocumentData:
             currency = code
     first_line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
 
+    # Emissor: se houver rotulo explicito, usa. Senao, o timbre — a primeira
+    # linha — mas so quando ela nao e o proprio titulo do documento, senao
+    # "INVOICE No: BP-889" viraria nome de empresa.
+    issuer_match = ISSUER_RE.search(text)
+    issuer = _clean_party(issuer_match.group(1)) if issuer_match else None
+    if not issuer and first_line and not DOCNUM_RE.search(first_line):
+        if not re.match(r"^\s*(invoice|receipt|contract)\b", first_line, re.I):
+            issuer = _clean_party(first_line)
+
+    recipient_match = RECIPIENT_RE.search(text)
+    recipient = _clean_party(recipient_match.group(1)) if recipient_match else None
+
     return DocumentData(
         document_type=doc_type,
         document_number=docnum.group(1) if docnum else None,
-        issuer=None,
-        recipient=None,
+        issuer=issuer,
+        recipient=recipient,
         issue_date=dates[0] if dates else None,
         due_date=dates[1] if len(dates) > 1 else None,
         total_amount=max(amounts) if amounts else None,
